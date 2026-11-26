@@ -22,11 +22,19 @@ from .database import Base
 from .enums import (
     BatchStatus,
     CorrectionStatus,
+    EquityAdjustmentStatus,
+    InstallmentStatus,
     ItemStatus,
     MaterialStatus,
     OfferStatus,
     PaymentStatus,
+    ProposalKind,
+    ProposalStatus,
+    RecoveryStatus,
+    ReleaseStatus,
     Role,
+    SubrogationStatus,
+    TransferStatus,
 )
 
 
@@ -101,6 +109,9 @@ class Claim(Base):
     )
     payments: Mapped[list["Payment"]] = relationship(
         back_populates="claim", cascade="all, delete-orphan", order_by="Payment.id"
+    )
+    subrogations: Mapped[list["SubrogationCase"]] = relationship(
+        back_populates="claim", cascade="all, delete-orphan", order_by="SubrogationCase.id"
     )
 
 
@@ -277,3 +288,242 @@ class CorrectionCase(Base):
     processed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# 追偿（subrogation）领域：赔款到账后向造成损害的施工单位追偿
+# 所有金额字段均以“分”为单位整数存储（_cents 后缀），杜绝浮点尾差。
+# ---------------------------------------------------------------------------
+
+class SubrogationCase(Base):
+    """同案追偿：专员整理证据 → 客户确认自留损失 → 双方签署和解 → 回款核销分配 → 责任释放。"""
+
+    __tablename__ = "subrogation_cases"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    claim_id: Mapped[int] = mapped_column(ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    third_party_name: Mapped[str] = mapped_column(String(128))  # 债务人（施工单位）
+    status: Mapped[SubrogationStatus] = mapped_column(
+        pg_enum(SubrogationStatus, "subrogation_status"),
+        default=SubrogationStatus.PREPARING,
+        server_default=SubrogationStatus.PREPARING.value,
+    )
+    # 专员整理的责任证据与请求金额
+    evidence_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_amount_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    prepared_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    prepared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # 客户确认自身未获赔损失（自留损失）与保险公司已付赔款形成的权益
+    customer_retention_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    confirmed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    insurer_equity_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+    # 有凭证的追偿费用：先从回款中偿付，剩余款才按 2:1 分配
+    fee_claimed_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    fee_paid_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+    # 权益调减累计（保险公司后来退还客户的原赔款），调减不改变已转付款项
+    equity_reduced_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+    # 累计已计算应分（逐笔保留来源）与累计实际转付
+    insurer_allocated_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    customer_allocated_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    insurer_transferred_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    customer_transferred_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+    # 资金分配执行协议：本系统只运行逐笔（per_receipt）；日结模式不并行实现
+    distribution_mode: Mapped[str] = mapped_column(String(32), default="per_receipt", server_default="per_receipt")
+    next_action: Mapped[str | None] = mapped_column(Text, nullable=True)  # 违约后的下一催收动作
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    claim: Mapped[Claim] = relationship(back_populates="subrogations")
+    proposals: Mapped[list["SubrogationProposal"]] = relationship(
+        back_populates="case", cascade="all, delete-orphan", order_by="SubrogationProposal.id"
+    )
+    receipts: Mapped[list["RecoveryReceipt"]] = relationship(
+        back_populates="case", cascade="all, delete-orphan", order_by="RecoveryReceipt.id"
+    )
+    events: Mapped[list["SubrogationEvent"]] = relationship(
+        back_populates="case", cascade="all, delete-orphan", order_by="SubrogationEvent.id"
+    )
+
+
+class SubrogationProposal(Base):
+    """债务人的和解提案：一次性（低额早结）或分期（高额慢收）。签署是当事人双方法律动作。"""
+
+    __tablename__ = "subrogation_proposals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("subrogation_cases.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[ProposalKind] = mapped_column(pg_enum(ProposalKind, "proposal_kind"))
+    status: Mapped[ProposalStatus] = mapped_column(
+        pg_enum(ProposalStatus, "proposal_status"),
+        default=ProposalStatus.PENDING_PARTY_SIGNS,
+        server_default=ProposalStatus.PENDING_PARTY_SIGNS.value,
+    )
+    total_amount_cents: Mapped[int] = mapped_column(Integer)
+    terms_note: Mapped[str] = mapped_column(Text, default="")
+    # 双方签署：保险公司方（专员代表）与客户分别签署，软件不代替当事人放弃债权
+    insurer_signed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    insurer_signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    customer_signed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    customer_signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reject_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    case: Mapped[SubrogationCase] = relationship(back_populates="proposals")
+    schedule: Mapped[list["SubrogationSchedule"]] = relationship(
+        back_populates="proposal", cascade="all, delete-orphan", order_by="SubrogationSchedule.seq"
+    )
+
+
+class SubrogationSchedule(Base):
+    """履行计划：一次性合同为 1 期；分期合同为多期。承诺不等于履行，须实际到账核实。"""
+
+    __tablename__ = "subrogation_schedule"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    proposal_id: Mapped[int] = mapped_column(
+        ForeignKey("subrogation_proposals.id", ondelete="CASCADE"), index=True
+    )
+    seq: Mapped[int] = mapped_column(Integer)
+    due_date: Mapped[date] = mapped_column(Date)
+    due_amount_cents: Mapped[int] = mapped_column(Integer)
+    received_amount_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    status: Mapped[InstallmentStatus] = mapped_column(
+        pg_enum(InstallmentStatus, "installment_status"),
+        default=InstallmentStatus.PROMISED,
+        server_default=InstallmentStatus.PROMISED.value,
+    )
+    overdue_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    proposal: Mapped[SubrogationProposal] = relationship(back_populates="schedule")
+
+
+class RecoveryReceipt(Base):
+    """出纳登记的债务人回款。未核实不入结转；同笔流水重复导入被拦截并留痕。"""
+
+    __tablename__ = "recovery_receipts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("subrogation_cases.id", ondelete="CASCADE"), index=True)
+    proposal_id: Mapped[int] = mapped_column(ForeignKey("subrogation_proposals.id"))
+    external_ref: Mapped[str] = mapped_column(String(64))  # 债务人打款流水号（幂等键）
+    amount_cents: Mapped[int] = mapped_column(Integer)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[RecoveryStatus] = mapped_column(pg_enum(RecoveryStatus, "recovery_status"))
+    duplicate_of_id: Mapped[int | None] = mapped_column(
+        ForeignKey("recovery_receipts.id"), nullable=True
+    )
+    fee_deducted_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    distributable_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    registered_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    verified_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    case: Mapped[SubrogationCase] = relationship(back_populates="receipts")
+    allocations: Mapped[list["AllocationLine"]] = relationship(
+        back_populates="receipt", cascade="all, delete-orphan", order_by="AllocationLine.id"
+    )
+    transfers: Mapped[list["TransferInstruction"]] = relationship(
+        back_populates="receipt", cascade="all, delete-orphan", order_by="TransferInstruction.id"
+    )
+
+
+class AllocationLine(Base):
+    """逐笔应分权益：每笔核实回款生成保险方/客户各一行，保留来源回款。"""
+
+    __tablename__ = "allocation_lines"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    receipt_id: Mapped[int] = mapped_column(ForeignKey("recovery_receipts.id", ondelete="CASCADE"), index=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("subrogation_cases.id", ondelete="CASCADE"), index=True)
+    party: Mapped[str] = mapped_column(String(16))  # insurer / customer
+    amount_cents: Mapped[int] = mapped_column(Integer)           # 本笔增量
+    cumulative_after_cents: Mapped[int] = mapped_column(Integer)  # 分配后该方累计应分
+
+    receipt: Mapped[RecoveryReceipt] = relationship(back_populates="allocations")
+
+
+class TransferInstruction(Base):
+    """外部转付指令（逐笔协议：每笔核实回款对应两方各一条）。未知结果占住原指令。"""
+
+    __tablename__ = "transfer_instructions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("subrogation_cases.id", ondelete="CASCADE"), index=True)
+    receipt_id: Mapped[int] = mapped_column(ForeignKey("recovery_receipts.id", ondelete="CASCADE"))
+    party: Mapped[str] = mapped_column(String(16))  # insurer / customer
+    amount_cents: Mapped[int] = mapped_column(Integer)
+    status: Mapped[TransferStatus] = mapped_column(
+        pg_enum(TransferStatus, "transfer_status"),
+        default=TransferStatus.PENDING,
+        server_default=TransferStatus.PENDING.value,
+    )
+    transfer_ref: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    unknown_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    poll_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+    receipt: Mapped[RecoveryReceipt] = relationship(back_populates="transfers")
+
+
+class EquityAdjustment(Base):
+    """保险公司退还客户部分原赔款：权益下调；已转客户款项不改写，差额形成待协商调整。"""
+
+    __tablename__ = "equity_adjustments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("subrogation_cases.id", ondelete="CASCADE"), index=True)
+    refund_amount_cents: Mapped[int] = mapped_column(Integer)
+    pending_delta_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    status: Mapped[EquityAdjustmentStatus] = mapped_column(
+        pg_enum(EquityAdjustmentStatus, "equity_adjustment_status")
+    )
+    note: Mapped[str] = mapped_column(Text, default="")
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    resolved_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReleaseCertificate(Base):
+    """责任释放凭证：仅在履约条件满足后由结案人员出具；提前索取被拒绝并留痕。"""
+
+    __tablename__ = "release_certificates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("subrogation_cases.id", ondelete="CASCADE"), index=True)
+    certificate_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[ReleaseStatus] = mapped_column(pg_enum(ReleaseStatus, "release_status"))
+    reason: Mapped[str] = mapped_column(Text)
+    issued_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SubrogationEvent(Base):
+    """追偿过程审计轨迹（证据、确认、签署、回款、分配、违约、调整、释放）。"""
+
+    __tablename__ = "subrogation_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("subrogation_cases.id", ondelete="CASCADE"), index=True)
+    event_type: Mapped[str] = mapped_column(String(48))
+    detail: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    case: Mapped[SubrogationCase] = relationship(back_populates="events")

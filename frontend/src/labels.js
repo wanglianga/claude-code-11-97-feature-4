@@ -51,6 +51,60 @@ export const GATEWAY_OPTIONS = [
   { value: 'decline', label: '网关明确拒绝' },
 ]
 
+export const SUBROGATION_STATUS = {
+  preparing: ['证据整理中', 'tag-amber'],
+  awaiting_confirm: ['待客户确认自留损失', 'tag-amber'],
+  proposing: ['和解协商中', 'tag-purple'],
+  signed: ['合同已签署·待履行', 'tag-blue'],
+  performing: ['履行中', 'tag-blue'],
+  defaulted: ['分期违约·催收中', 'tag-red'],
+  completed: ['已完成', 'tag-green'],
+  released: ['已释放结案', 'tag-green'],
+}
+
+export const PROPOSAL_KIND = {
+  lump_sum: '一次性和解（低额早结）',
+  installment: '分期和解（高额慢收）',
+}
+
+export const PROPOSAL_STATUS = {
+  pending_party_signs: ['待双方签署', 'tag-amber'],
+  signed: ['双方已签署', 'tag-green'],
+  rejected: ['已拒绝', 'tag-gray'],
+  superseded: ['已被新提案替代', 'tag-gray'],
+}
+
+export const INSTALLMENT_STATUS = {
+  promised: ['承诺未兑现', 'tag-gray'],
+  partially_paid: ['部分到账', 'tag-amber'],
+  paid: ['已足额到账', 'tag-green'],
+  overdue: ['逾期违约', 'tag-red'],
+}
+
+export const RECOVERY_STATUS = {
+  recorded: ['已登记·待核实', 'tag-amber'],
+  verified: ['已核实·已分配', 'tag-green'],
+  duplicate_rejected: ['重复导入·已拦截', 'tag-red'],
+}
+
+export const TRANSFER_STATUS = {
+  pending: ['待转付', 'tag-amber'],
+  settled: ['已转付到账', 'tag-green'],
+  unknown: ['结果未知·占住原指令', 'tag-red'],
+  cancelled: ['已作废', 'tag-gray'],
+}
+
+export const ADJUSTMENT_STATUS = {
+  pending_negotiation: ['待协商调整', 'tag-red'],
+  resolved: ['已协商了结', 'tag-green'],
+}
+
+export const RELEASE_STATUS = {
+  pending: ['待出具', 'tag-amber'],
+  issued: ['已出具', 'tag-green'],
+  refused: ['条件不足·已拒绝', 'tag-red'],
+}
+
 export function tag(map, key) {
   const entry = map[key] || [key, 'tag-gray']
   return { text: entry[0], cls: entry[1] }

@@ -21,9 +21,11 @@ from .models import (
     Payment,
     Policy,
     SettlementBatch,
+    SubrogationCase,
     User,
 )
 from .services.calc import money_snapshot, recognized_items, unresolved_items
+from .subrogation_serializers import subrogation_case_out
 
 
 def money(v: Decimal | None) -> str | None:
@@ -274,6 +276,13 @@ def claim_detail(db: Session, claim: Claim) -> dict:
         "corrections": [
             correction_out(db, c)
             for c in db.query(CorrectionCase).filter(CorrectionCase.claim_id == claim.id).all()
+        ],
+        "subrogations": [
+            subrogation_case_out(db, c)
+            for c in db.query(SubrogationCase)
+            .filter(SubrogationCase.claim_id == claim.id)
+            .order_by(SubrogationCase.id)
+            .all()
         ],
         "progress": _stage_and_blockers(db, claim),
         "recognized_item_ids": [it.id for it in recognized_items(db, claim.id)],

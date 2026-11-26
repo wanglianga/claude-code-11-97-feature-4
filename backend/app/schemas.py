@@ -107,4 +107,60 @@ class CorrectionProcessIn(BaseModel):
     process_note: str
 
 
+# ---------------------------------------------------------------------------
+# 追偿（subrogation）
+# ---------------------------------------------------------------------------
+
+class SubrogationOpenIn(BaseModel):
+    third_party_name: str
+
+
+class EvidenceIn(BaseModel):
+    evidence_note: str
+    requested_amount: Decimal = Field(ge=0)
+    fee_claimed: Decimal = Field(default=Decimal("0"), ge=0)  # 有凭证的追偿费用
+    # 本案可追偿的保险公司已付赔款权益（默认取报案已实际支付赔款总额，可按案件责任范围调整）
+    insurer_paid_amount: Decimal | None = Field(default=None, ge=0)
+
+
+class RetentionIn(BaseModel):
+    customer_retention: Decimal = Field(ge=0)  # 客户确认的自身未获赔损失（自留损失）
+
+
+class ScheduleRowIn(BaseModel):
+    due_date: date
+    due_amount: Decimal = Field(gt=0)
+
+
+class ProposalIn(BaseModel):
+    kind: Literal["lump_sum", "installment"]
+    total_amount: Decimal = Field(gt=0)
+    terms_note: str = ""
+    schedule: list[ScheduleRowIn]
+
+
+class RejectIn(BaseModel):
+    note: str = ""
+
+
+class ReceiptIn(BaseModel):
+    external_ref: str
+    amount: Decimal = Field(gt=0)
+    received_at: datetime
+    note: str | None = None
+
+
+class TransferOutcomeIn(BaseModel):
+    outcome: Literal["settled", "unknown"]
+
+
+class RefundIn(BaseModel):
+    refund_amount: Decimal = Field(gt=0)
+    note: str = ""
+
+
+class AdjustmentResolveIn(BaseModel):
+    resolution_note: str
+
+
 TokenOut.model_rebuild()

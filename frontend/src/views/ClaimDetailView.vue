@@ -64,6 +64,7 @@
     <BatchesPanel :claim="claim" @changed="reload" @error="showError" />
     <PaymentsPanel :claim="claim" @changed="reload" @error="showError" />
     <CorrectionsPanel :claim="claim" @changed="reload" @error="showError" />
+    <SubrogationPanel :claim="claim" @changed="reload" @error="showError" />
   </div>
 </template>
 
@@ -76,6 +77,7 @@ import OffersPanel from '../components/OffersPanel.vue'
 import BatchesPanel from '../components/BatchesPanel.vue'
 import PaymentsPanel from '../components/PaymentsPanel.vue'
 import CorrectionsPanel from '../components/CorrectionsPanel.vue'
+import SubrogationPanel from '../components/SubrogationPanel.vue'
 
 const props = defineProps({ id: [String, Number] })
 const claim = ref(null)

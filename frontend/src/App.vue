@@ -19,8 +19,9 @@ const router = useRouter()
 const roleNames = {
   reporter: '报案人',
   surveyor: '查勘员',
-  adjuster: '理算员',
-  pay_officer: '付款复核员',
+  adjuster: '理算员/追偿专员',
+  pay_officer: '付款复核员/出纳',
+  closer: '结案人员',
 }
 const roleText = computed(() => roleNames[auth.role] || auth.role)
 

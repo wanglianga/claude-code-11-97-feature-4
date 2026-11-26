@@ -22,6 +22,7 @@ SEED_USERS = [
     ("adjuster", "王理算", Role.ADJUSTER, "test1234"),
     ("officer_zhao", "赵复核", Role.PAY_OFFICER, "test1234"),
     ("officer_qian", "钱复核", Role.PAY_OFFICER, "test1234"),
+    ("closer_sun", "孙结案", Role.CLOSER, "test1234"),
 ]
 
 
@@ -126,6 +127,15 @@ def seed_all(db: Session) -> None:
 
 def reset_and_seed() -> None:
     Base.metadata.drop_all(bind=engine)
+    # PostgreSQL 的 DROP TABLE 不会删除枚举类型；旧库残留的 enum 类型缺少新枚举值，
+    # 重建前显式清理本应用定义的全部自定义枚举类型。
+    with engine.begin() as conn:
+        rows = conn.exec_driver_sql(
+            "SELECT t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace "
+            "WHERE n.nspname = current_schema() AND t.typtype = 'e'"
+        ).all()
+        for (typname,) in rows:
+            conn.exec_driver_sql(f'DROP TYPE IF EXISTS "{typname}" CASCADE')
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
@@ -136,4 +146,4 @@ def reset_and_seed() -> None:
 
 if __name__ == "__main__":
     reset_and_seed()
-    print("种子数据已写入：保单 POL-EQ-2026-0088 / 报案 CLM-2026-1120-01 / 5 个角色账号")
+    print("种子数据已写入：保单 POL-EQ-2026-0088 / 报案 CLM-2026-1120-01 / 6 个角色账号（含结案人员 closer_sun）")
